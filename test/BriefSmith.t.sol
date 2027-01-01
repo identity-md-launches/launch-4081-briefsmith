@@ -115,4 +115,69 @@ contract BriefSmithTest {
         token.transferFrom(address(0), HOLDER, 0);
         assert(token.balanceOf(address(this)) == SUPPLY);
     }
+
+    function testFullSupplyRoundTripDoesNotRestoreSpentApproval() public {
+        assert(token.approve(SPENDER, SUPPLY));
+        vm.prank(SPENDER);
+        assert(token.transferFrom(address(this), HOLDER, SUPPLY));
+        assert(token.balanceOf(address(this)) == 0);
+        assert(token.balanceOf(HOLDER) == SUPPLY);
+        vm.prank(HOLDER);
+        assert(token.transfer(address(this), SUPPLY));
+
+        assert(token.balanceOf(address(this)) == SUPPLY);
+        assert(token.balanceOf(HOLDER) == 0);
+        assert(token.allowance(address(this), SPENDER) == 0);
+        vm.expectRevert(abi.encodeWithSelector(BriefSmith.ERC20InsufficientAllowance.selector, SPENDER, 0, 1));
+        vm.prank(SPENDER);
+        token.transferFrom(address(this), HOLDER, 1);
+    }
+
+    function testDelegatedSelfTransferConsumesFiniteApprovalNearMax() public {
+        uint256 approval = type(uint256).max - 1;
+        assert(token.approve(SPENDER, approval));
+        vm.prank(SPENDER);
+        assert(token.transferFrom(address(this), address(this), 1));
+        assert(token.balanceOf(address(this)) == SUPPLY);
+        assert(token.balanceOf(SPENDER) == 0);
+        assert(token.allowance(address(this), SPENDER) == approval - 1);
+    }
+
+    function testRejectedRecipientLeavesApprovalUsable() public {
+        assert(token.approve(SPENDER, 1));
+        vm.expectRevert(abi.encodeWithSelector(BriefSmith.ERC20InvalidReceiver.selector, address(0)));
+        vm.prank(SPENDER);
+        token.transferFrom(address(this), address(0), 1);
+        assert(token.balanceOf(address(this)) == SUPPLY);
+        assert(token.balanceOf(address(0)) == 0);
+        assert(token.allowance(address(this), SPENDER) == 1);
+
+        vm.prank(SPENDER);
+        assert(token.transferFrom(address(this), RECIPIENT, 1));
+        assert(token.balanceOf(RECIPIENT) == 1);
+        assert(token.allowance(address(this), SPENDER) == 0);
+    }
+
+    function testZeroDelegatedTransferFromUnfundedHolderEmitsTransfer() public {
+        vm.expectEmit(true, true, false, true);
+        emit BriefSmith.Transfer(HOLDER, RECIPIENT, 0);
+        vm.prank(SPENDER);
+        assert(token.transferFrom(HOLDER, RECIPIENT, 0));
+        assert(token.balanceOf(HOLDER) == 0);
+        assert(token.balanceOf(RECIPIENT) == 0);
+        assert(token.allowance(HOLDER, SPENDER) == 0);
+    }
+
+    /// forge-config: default.fuzz.runs = 1000
+    function testFuzzHolderCannotTransferBeyondBalance(uint256 balanceSeed, bool toSelf, bool useMax) public {
+        uint256 balance = balanceSeed % (SUPPLY + 1);
+        assert(token.transfer(HOLDER, balance));
+        uint256 wanted = useMax ? type(uint256).max : balance + 1;
+        vm.expectRevert(abi.encodeWithSelector(BriefSmith.ERC20InsufficientBalance.selector, HOLDER, balance, wanted));
+        vm.prank(HOLDER);
+        token.transfer(toSelf ? HOLDER : RECIPIENT, wanted);
+        assert(token.balanceOf(HOLDER) == balance);
+        assert(token.balanceOf(RECIPIENT) == 0);
+        assert(token.balanceOf(address(this)) == SUPPLY - balance);
+    }
 }
